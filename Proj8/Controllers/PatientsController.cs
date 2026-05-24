@@ -1,6 +1,8 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Proj8.Models;
+using Proj8.DTOs;
+using Proj8.Exceptions;
 
 namespace Proj8.Controllers
 {
@@ -14,7 +16,6 @@ namespace Proj8.Controllers
         {
             _context = context;
         }
-
 
         [HttpGet]
         public async Task<IActionResult> GetPatients([FromQuery] string? search)
@@ -88,6 +89,52 @@ namespace Proj8.Controllers
             }).ToListAsync();
 
             return Ok(patients);
+        }
+        
+        [HttpPost("{pesel}/bedassignments")]
+        public async Task<IActionResult> AddBedAssignment(string pesel, [FromBody] BedAssignmentRequestDto request)
+        {
+            var patientExists = await _context.Patients.AnyAsync(p => p.Pesel == pesel);
+            if (!patientExists)
+            {
+                throw new NotFoundException($"Pacjent o numerze PESEL {pesel} nie istnieje w bazie.");
+            }
+            
+            var availableBed = await _context.Beds
+                .Include(b => b.BedType)
+                .Include(b => b.Room)
+                    .ThenInclude(r => r.Ward)
+                .Where(b => b.BedType.Name == request.BedType && b.Room.Ward.Name == request.Ward)
+                .FirstOrDefaultAsync(b => !b.BedAssignments.Any(ba => 
+                    (request.To == null || ba.From < request.To) 
+                    &&
+                    (ba.To == null || ba.To > request.From)
+                ));
+            
+            if (availableBed == null)
+            {
+                throw new NotFoundException($"Brak wolnego łóżka typu '{request.BedType}' na oddziale '{request.Ward}' w terminie od {request.From:yyyy-MM-dd} do {(request.To.HasValue ? request.To.Value.ToString("yyyy-MM-dd") : "bezterminowo")}.");
+            }
+            
+            var newAssignment = new BedAssignment
+            {
+                PatientPesel = pesel,
+                BedId = availableBed.Id,
+                From = request.From,
+                To = request.To
+            };
+
+            _context.BedAssignments.Add(newAssignment);
+            await _context.SaveChangesAsync();
+            
+            return StatusCode(StatusCodes.Status201Created, new
+            {
+                newAssignment.Id,
+                newAssignment.PatientPesel,
+                newAssignment.BedId,
+                newAssignment.From,
+                newAssignment.To
+            });
         }
     }
 }
